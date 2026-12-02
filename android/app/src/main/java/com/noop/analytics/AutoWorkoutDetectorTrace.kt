@@ -69,51 +69,18 @@ object AutoWorkoutDetectorTrace {
             return results to lines
         }
 
-        val spans = ArrayList<Pair<Long, Long>>()
-        var spanStart: Long? = null
-        var spanEnd = 0L
-        var dipStart: Long? = null
-        fun closeSpan() {
-            val s = spanStart
-            if (s != null && (spanEnd - s) >= minimumSustainedMinutes * 60.0) spans.add(s to spanEnd)
-            spanStart = null
-            dipStart = null
-        }
-        for (sample in seg) {
-            if (sample.bpm >= floor) {
-                if (spanStart == null) spanStart = sample.ts
-                spanEnd = sample.ts
-                dipStart = null
-            } else if (spanStart != null) {
-                val d = dipStart ?: sample.ts.also { dipStart = it }
-                if ((sample.ts - d) > AutoWorkoutDetector.maxDipS) closeSpan()
-            }
-        }
-        closeSpan()
-
+        // The detector's own span builder, so the trace cannot drift from the result.
+        val spans = AutoWorkoutDetector.sustainedSpans(seg, floor, minimumSustainedMinutes)
         if (spans.isEmpty()) {
             lines.add(
                 "autoDetect why=noSustainedSpan " +
-                    "(no contiguous run held >=${minimumSustainedMinutes}min above ${floor}bpm)",
+                    "(no contiguous run held >=${minimumSustainedMinutes}min above ${floor}bpm without a gap)",
             )
             lines.add("autoDetect result windows=0")
             return results to lines
         }
 
-        val merged = ArrayList<Pair<Long, Long>>()
-        var curStart = spans[0].first
-        var curEnd = spans[0].second
-        for (k in 1 until spans.size) {
-            val next = spans[k]
-            if ((next.first - curEnd) < AutoWorkoutDetector.mergeGapS) {
-                curEnd = maxOf(curEnd, next.second)
-            } else {
-                merged.add(curStart to curEnd)
-                curStart = next.first
-                curEnd = next.second
-            }
-        }
-        merged.add(curStart to curEnd)
+        val merged = AutoWorkoutDetector.mergeSpans(spans)
 
         // Per-window verdict (the autoDetectWhy capture), mirroring detect steps 5-6. The motion series is
         // built the SAME way detect does (motionIntensityByTs), so the mean comparison matches exactly.

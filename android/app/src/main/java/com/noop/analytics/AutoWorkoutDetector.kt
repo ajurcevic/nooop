@@ -7,9 +7,10 @@ import kotlin.math.sqrt
 /*
  * AutoWorkoutDetector.kt — MVP retroactive "did you just work out?" detector.
  *
- * Faithful Kotlin port of StrandAnalytics/AutoWorkoutDetector.swift — the two MUST stay
- * BYTE-PARITY on the detection logic (same thresholds, same span/merge/overlap rules,
- * same outputs), verified by the mirrored unit tests on each platform.
+ * Originally a Kotlin port of upstream StrandAnalytics/AutoWorkoutDetector.swift. This Android fork
+ * deliberately diverges in one rule: a gap in the HR data ends a span the same way a long dip does
+ * (see [sustainedSpans]), so a strap that was off or out of range cannot bridge two readings into a
+ * workout. Thresholds, merge and overlap rules are unchanged.
  *
  * This remains the published, validation-frozen suggestion policy during #2187's shadow phase.
  * [WorkoutDetector] separately computes daily analytics and missing-field enrichment, but no
@@ -21,8 +22,9 @@ import kotlin.math.sqrt
  * elevation of HR ≥ resting+30 bpm, brief (≤90 s) dips tolerated, near windows merged. This
  * is tuned to avoid false positives from stress / caffeine / a brief flight of stairs, at the
  * cost of missing the odd short or gentle session — exactly right for a SUGGESTION you can
- * decline. An OPTIONAL continuous motion signal, when one is readily available, is required as
- * confirmation; with no motion series it runs HR-only.
+ * decline. The Today card supplies the strap's motion (gravity) series, and a window must show
+ * movement as well as raised HR, so stress, heat or a big meal while sitting still is not offered.
+ * With no motion series at all (for example a strap that banks none) it falls back to HR-only.
  *
  * Pure / headless: no Android, no I/O, no clock. Inputs are the Room entities
  * com.noop.data.HrSample (ts:Long seconds, bpm:Int) and com.noop.data.GravitySample
@@ -45,7 +47,10 @@ object AutoWorkoutDetector {
      */
     val shadowSustainedMinutes: List<Double> = listOf(10.0, 15.0)
 
-    /** A dip below the gate no longer than this does NOT break the span (a red light, a sip of water). */
+    /**
+     * A dip below the gate no longer than this does NOT break the span (a red light, a sip of water).
+     * Measured from the last elevated sample, so a stretch with no samples at all counts as a dip too.
+     */
     const val maxDipS: Long = 90L
 
     /** Two detected windows whose gap is strictly less than this are merged into one. */
@@ -109,9 +114,9 @@ object AutoWorkoutDetector {
      * Algorithm (kept byte-identical with the Swift twin):
      *  1. Sort HR ascending. Floor = restingHR + [elevatedMarginBPM]. Walk the samples; a sample is
      *     "elevated" when bpm >= floor.
-     *  2. Grow a contiguous span across elevated samples. A run of NON-elevated samples is tolerated
-     *     (does not end the span) ONLY while the dip's wall-clock duration stays <= [maxDipS]; a longer
-     *     dip closes the span. The span's [start, end] are the first/last ELEVATED sample timestamps.
+     *  2. Grow a contiguous span across elevated samples. The span ends once more than [maxDipS] seconds
+     *     pass after its last elevated sample, whether that time holds low readings or no readings at all
+     *     (a data gap). The span's [start, end] are the first/last ELEVATED sample timestamps.
      *  3. Keep a span only when it lasts >= [minimumSustainedMinutes].
      *  4. Merge two kept spans when the gap between them is strictly < [mergeGapS].
      *  5. If a motion series is supplied, drop a window unless its mean motion intensity over the window
@@ -138,54 +143,10 @@ object AutoWorkoutDetector {
 
         val floor = (restingHR ?: defaultRestingHR) + elevatedMarginBPM
 
-        // --- 1+2+3: grow sustained spans tolerating brief dips ---
-        // A span is [spanStart, spanEnd] over ELEVATED-sample timestamps. `dipStart` marks where the
-        // current sub-threshold run began (0 = not in a dip); a dip longer than maxDipS closes the span.
-        val spans = ArrayList<Pair<Long, Long>>()
-        var spanStart: Long? = null
-        var spanEnd = 0L
-        var dipStart: Long? = null
-
-        fun closeSpan() {
-            val s = spanStart
-            if (s != null && (spanEnd - s) >= minimumSustainedMinutes * 60.0) {
-                spans.add(s to spanEnd)
-            }
-            spanStart = null
-            dipStart = null
-        }
-
-        for (sample in seg) {
-            val elevated = sample.bpm >= floor
-            if (elevated) {
-                if (spanStart == null) spanStart = sample.ts
-                spanEnd = sample.ts
-                dipStart = null // the dip (if any) is bridged
-            } else if (spanStart != null) {
-                // In a span: tolerate the dip until it runs longer than maxDipS.
-                val d = dipStart ?: sample.ts.also { dipStart = it }
-                if ((sample.ts - d) > maxDipS) closeSpan()
-            }
-        }
-        closeSpan()
-
+        // --- 1+2+3+4: sustained spans (gap-aware), then merge near ones ---
+        val spans = sustainedSpans(seg, floor, minimumSustainedMinutes)
         if (spans.isEmpty()) return emptyList()
-
-        // --- 4: merge spans whose gap is strictly < mergeGapS (spans are start-ascending by build) ---
-        val merged = ArrayList<Pair<Long, Long>>()
-        var curStart = spans[0].first
-        var curEnd = spans[0].second
-        for (k in 1 until spans.size) {
-            val next = spans[k]
-            if ((next.first - curEnd) < mergeGapS) {
-                curEnd = maxOf(curEnd, next.second)
-            } else {
-                merged.add(curStart to curEnd)
-                curStart = next.first
-                curEnd = next.second
-            }
-        }
-        merged.add(curStart to curEnd)
+        val merged = mergeSpans(spans)
 
         // --- 5+6+7 ---
         val motion = if (gravity.isEmpty()) emptyMap() else motionIntensityByTs(gravity)
@@ -212,6 +173,64 @@ object AutoWorkoutDetector {
             results.add(DetectedWorkout(startSec = start, endSec = end, avgBpm = avg, peakBpm = peak, durationMin = durMin))
         }
         return results
+    }
+
+    /**
+     * Steps 1-3 of [detect]: grow sustained elevated-HR spans over [seg] (ascending by ts).
+     *
+     * A span runs from its first to its last ELEVATED sample (bpm >= [floor]). It ends once more than
+     * [maxDipS] seconds pass after the last elevated sample, whether that time holds low readings or NO
+     * readings at all. Treating missing data as a break matters: a strap that was off, out of range or not
+     * yet synced leaves a hole, and two high readings either side of a 20-minute hole are not a 20-minute
+     * workout. A span is kept only when it lasts at least [minimumSustainedMinutes].
+     *
+     * Shared with [AutoWorkoutDetectorTrace] so the trace cannot disagree with the result.
+     */
+    internal fun sustainedSpans(
+        seg: List<HrSample>,
+        floor: Int,
+        minimumSustainedMinutes: Double,
+    ): List<Pair<Long, Long>> {
+        val spans = ArrayList<Pair<Long, Long>>()
+        var spanStart: Long? = null
+        var spanEnd = 0L
+
+        fun closeSpan() {
+            val s = spanStart
+            if (s != null && (spanEnd - s) >= minimumSustainedMinutes * 60.0) spans.add(s to spanEnd)
+            spanStart = null
+        }
+
+        for (sample in seg) {
+            // Too long since the last elevated reading (low readings or a data gap): the span is over.
+            if (spanStart != null && (sample.ts - spanEnd) > maxDipS) closeSpan()
+            if (sample.bpm >= floor) {
+                if (spanStart == null) spanStart = sample.ts
+                spanEnd = sample.ts
+            }
+        }
+        closeSpan()
+        return spans
+    }
+
+    /** Step 4 of [detect]: merge start-ascending [spans] whose gap is strictly < [mergeGapS]. */
+    internal fun mergeSpans(spans: List<Pair<Long, Long>>): List<Pair<Long, Long>> {
+        if (spans.isEmpty()) return emptyList()
+        val merged = ArrayList<Pair<Long, Long>>()
+        var curStart = spans[0].first
+        var curEnd = spans[0].second
+        for (k in 1 until spans.size) {
+            val next = spans[k]
+            if ((next.first - curEnd) < mergeGapS) {
+                curEnd = maxOf(curEnd, next.second)
+            } else {
+                merged.add(curStart to curEnd)
+                curStart = next.first
+                curEnd = next.second
+            }
+        }
+        merged.add(curStart to curEnd)
+        return merged
     }
 
     /** Two closed [aStart, aEnd] / [bStart, bEnd] intervals overlap (touching endpoints count). */

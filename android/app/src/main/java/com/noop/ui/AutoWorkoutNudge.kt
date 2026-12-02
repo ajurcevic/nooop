@@ -52,8 +52,8 @@ import java.util.Locale
  * Android twin of iOS `AutoWorkoutCard` (Strand/Screens/AutoWorkoutCard.swift), wired to the byte-parity
  * [AutoWorkoutDetector]. Gated on [NoopPrefs.autoDetectWorkouts] (default OFF) — when off, NOTHING runs
  * and nothing renders. When on, after Today appears (and whenever the data refreshes) it scans the last
- * couple of days of strap HR through the pure detector, excludes any window that OVERLAPS a saved workout
- * (any source) or was previously dismissed, and surfaces ONE card — the most recent candidate:
+ * couple of days of strap HR and motion through the pure detector, excludes any window that OVERLAPS a
+ * saved workout (any source) or was previously dismissed, and surfaces ONE card — the most recent candidate:
  *
  *   "Looks like a workout around <start>–<end> (avg HR <avg>, <dur> min). Save it?"
  *
@@ -271,6 +271,13 @@ private suspend fun autoDetectCandidate(
     val hr = repo.hrSamplesUnion(viewModel.deviceId, fromSec, nowSec, limit = 200_000)
     if (hr.size < 2) return null
 
+    // Motion confirmation: the strap's gravity series over the same window and the same active-strap
+    // union. Without it the detector ran on HR alone and offered any 12-minute HR rise (stress, heat, a
+    // big meal) as a workout. A read failure degrades to HR-only rather than hiding the card entirely.
+    val gravity = runCatching {
+        repo.gravitySamplesUnion(viewModel.deviceId, fromSec, nowSec, limit = 200_000)
+    }.getOrDefault(emptyList())
+
     // Resting HR: most recent nightly RHR in history, else the detector's own default (60). Byte-faithful
     // to iOS `days.last(where: { restingHr != nil })?.restingHr`.
     val restingHr = days.lastOrNull { it.restingHr != null }?.restingHr
@@ -299,7 +306,7 @@ private suspend fun autoDetectCandidate(
         val (results, trace) = AutoWorkoutDetectorTrace.detectTrace(
             hr = hr,
             restingHR = restingHr,
-            gravity = emptyList(),
+            gravity = gravity,
             savedWorkouts = saved,
             path = "autoDetect",
         )
@@ -315,7 +322,7 @@ private suspend fun autoDetectCandidate(
             val shadow = AutoWorkoutDetector.detect(
                 hr = hr,
                 restingHR = restingHr,
-                gravity = emptyList(), // preserve the published HR-only input contract in shadow
+                gravity = gravity, // same motion input as the published path
                 savedWorkouts = emptyList(), // labels must remain visible to the comparison
                 minimumSustainedMinutes = policy,
             )
@@ -334,7 +341,7 @@ private suspend fun autoDetectCandidate(
         AutoWorkoutDetector.detect(
             hr = hr,
             restingHR = restingHr,
-            gravity = emptyList(), // HR-only MVP (matches iOS passing motion: nil)
+            gravity = gravity,
             savedWorkouts = saved,
         )
     }

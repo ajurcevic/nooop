@@ -180,4 +180,59 @@ class AutoWorkoutDetectorTest {
         assertTrue(AutoWorkoutDetector.detect(elevenMinutesFiftyNine, restingHR = 60).isEmpty())
         assertEquals(1, AutoWorkoutDetector.detect(exactlyTwelveMinutes, restingHR = 60).size)
     }
+
+    @Test fun dataGapEndsTheSpan() {
+        // A high reading, then 20 min with NO samples (strap off / out of range), then a high reading.
+        // Before the fix the two readings bridged into a "20-minute workout". A gap is now a break.
+        val start = 13_000_000L
+        val hr = listOf(hr(start, 120), hr(start + 20 * 60, 120))
+        assertTrue(AutoWorkoutDetector.detect(hr, restingHR = 60).isEmpty())
+    }
+
+    @Test fun dataGapBeforeLowReadingsEndsTheSpan() {
+        // 5 min high, a 10 min hole, then low readings, then 5 min high. The hole counts toward the dip,
+        // so neither half reaches 12 min and nothing is offered.
+        val start = 14_000_000L
+        val hr = block(start, 5 * 60, 120) +
+            block(start + 15 * 60, 30, 70) +
+            block(start + 15 * 60 + 30, 5 * 60, 120)
+        assertTrue(AutoWorkoutDetector.detect(hr, restingHR = 60).isEmpty())
+    }
+
+    @Test fun shortDataGapInsideARealWorkoutIsTolerated() {
+        // A 60 s sync hole (<= 90 s) inside a 20 min bout does not split it.
+        val start = 15_000_000L
+        val hr = block(start, 10 * 60, 120) + block(start + 11 * 60, 9 * 60, 120)
+        val out = AutoWorkoutDetector.detect(hr, restingHR = 60)
+        assertEquals(1, out.size)
+        assertTrue("span too short: ${out[0].durationMin} min", out[0].durationMin >= 19)
+    }
+
+    @Test fun twoLongBoutsAcrossAShortDataGapStillMerge() {
+        // Two 15 min bouts with a 3 min hole between them: each closes on its own, then the normal
+        // 5-minute merge rule joins them, exactly as a 3 min rest at low HR would.
+        val start = 16_000_000L
+        val hr = block(start, 15 * 60, 120) + block(start + 18 * 60, 15 * 60, 120)
+        val out = AutoWorkoutDetector.detect(hr, restingHR = 60)
+        assertEquals(1, out.size)
+        assertTrue(out[0].durationMin >= 32)
+    }
+
+    @Test fun motionWindowWithNoGravitySamplesIsDropped() {
+        // Gravity exists for the day but not over the HR window: no evidence of movement, so no card.
+        val start = 17_000_000L
+        val hr = block(start, 20 * 60, 120)
+        val elsewhere = (0 until 600).map { grav(start + 3_600 + it, (it % 2).toDouble() * 0.5) }
+        assertTrue(AutoWorkoutDetector.detect(hr, restingHR = 60, gravity = elsewhere).isEmpty())
+    }
+
+    @Test fun sharedSpanHelpersMatchDetect() {
+        // The trace reuses sustainedSpans/mergeSpans; check they produce the windows detect reports.
+        val start = 18_000_000L
+        val hr = block(start, 15 * 60, 120) + block(start + 15 * 60, 3 * 60, 65) +
+            block(start + 18 * 60, 15 * 60, 120)
+        val merged = AutoWorkoutDetector.mergeSpans(AutoWorkoutDetector.sustainedSpans(hr, 90, 12.0))
+        val out = AutoWorkoutDetector.detect(hr, restingHR = 60)
+        assertEquals(merged, out.map { it.startSec to it.endSec })
+    }
 }
