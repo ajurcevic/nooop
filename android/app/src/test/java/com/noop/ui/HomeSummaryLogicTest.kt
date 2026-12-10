@@ -100,4 +100,18 @@ class HomeToneTest {
         assertNull(homeChipTone(HomeTone.FAIR))
         assertNull(homeChipTone(null))
     }
+
+    @Test
+    fun homeStepsPrefersTheStrapCountThenImportedThenTheEstimate() {
+        assertEquals(HomeSteps(6240, estimated = false), homeSteps(6240, 5000, 7000))
+        assertEquals(HomeSteps(5000, estimated = false), homeSteps(null, 5000, 7000))
+        assertEquals(HomeSteps(7000, estimated = true), homeSteps(null, null, 7000))
+    }
+
+    @Test
+    fun homeStepsIsNullWithNoFigureAndKeepsARealZero() {
+        assertNull(homeSteps(null, null, null))
+        assertEquals(HomeSteps(0, estimated = false), homeSteps(0, null, 7000))
+        assertEquals(HomeSteps(7000, estimated = true), homeSteps(-1, null, 7000))
+    }
 }

@@ -98,3 +98,17 @@ internal fun homeChipTone(tone: HomeTone?): HomeTone? = when (tone) {
     HomeTone.POOR -> HomeTone.FAIR
     HomeTone.FAIR, null -> null
 }
+
+/** The step count Home shows for a day, and whether it is the motion estimate rather than a count. */
+internal data class HomeSteps(val count: Int, val estimated: Boolean)
+
+/**
+ * The day's steps for Home, by the same precedence as the Metrics Steps tile: the strap's own count
+ * first, then an imported Health Connect total, then the on-device motion estimate (flagged so it is
+ * never read as a measured count). Null when the day has none of them; a negative figure is ignored.
+ */
+internal fun homeSteps(counted: Int?, imported: Int?, estimated: Int?): HomeSteps? {
+    val real = (counted ?: imported)?.takeIf { it >= 0 }
+    if (real != null) return HomeSteps(real, estimated = false)
+    return estimated?.takeIf { it >= 0 }?.let { HomeSteps(it, estimated = true) }
+}
