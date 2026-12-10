@@ -651,6 +651,9 @@ private suspend fun PointerInputScope.hrChartTransformGestures(
     }
 }
 
+/** The fixed reference the Today heart rate chart draws a dashed rule at. */
+internal const val HR_REFERENCE_BPM = 100.0
+
 // MARK: - Overview HR chart (WHOOP-style day-in-review annotations)
 //
 // The 24h HR line, the shared index-spaced [LineChart], with marker layers drawn ON TOP:
@@ -816,6 +819,10 @@ private fun OverviewHRChart(
             // A bucket with no samples is absent from the aggregate, so without this the stroke joins
             // the two neighbours and draws a steady climb across hours the strap recorded nothing.
             segmentIds = gapSegments,
+            // A faint dashed rule at 100 bpm, a fixed point to read the day's curve against. Drawn by
+            // the shared chart on the series' own scale, so it hides on a day that never reached 100
+            // rather than pinning to an edge it does not sit on.
+            baselineValue = HR_REFERENCE_BPM,
         )
 
         // 2) Wake divider + dashed rules + glow end-cap, drawn in one Canvas ON TOP of the line.
