@@ -1483,8 +1483,9 @@ fun TodayScreen(
             days.lastOrNull()?.day == resolveTodayRow(days, todayDate.toString(), LocalDate.now().toString())?.day
         ) item { IllnessBanner(alert!!) }
 
-        // HOME: live heart rate, then one summary card with the three scores and the three recovery
-        // vitals. Nothing else, so the tab fits one phone screen; everything else lives on the Metrics tab.
+        // HOME: live heart rate, then one summary card with the three scores, the three recovery
+        // vitals and the day's steps. Nothing else, so the tab fits one phone screen; everything else
+        // lives on the Metrics tab.
         if (homeMode) {
             item {
                 HeartRateTrendCard(viewModel, days, selectedDay, todayDate, displayMetric,
@@ -1501,6 +1502,11 @@ fun TodayScreen(
                     restScore = restScoreForDay,
                     restHistory = restHistory,
                     chargeConfidence = chargeConfidenceTier(chargeBaselines, displayMetric),
+                    steps = homeSteps(
+                        counted = stepResolvedDisplayMetric?.steps,
+                        imported = importedStepsForDay,
+                        estimated = stepsEstForDay,
+                    ),
                     onChargeTap = { showChargeBreakdown = true },
                     onOpenMetric = onOpenMetric,
                 )

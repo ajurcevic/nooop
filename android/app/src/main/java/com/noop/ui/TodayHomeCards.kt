@@ -45,7 +45,7 @@ import kotlin.math.roundToInt
 //
 // The one-screen Home: a heart-rate card led by the live bpm, then one summary card: the three daily
 // scores in thin score rings, each with a small change chip against its own trailing 7-day average, and
-// under a hairline the three recovery vitals as a quiet row of plain numbers.
+// under a hairline the three recovery vitals and the day's steps as a quiet row of plain numbers.
 // Neutral surfaces; colour sits on the numbers, rings and chips only: the live bpm takes its heart-rate
 // zone colour, Charge and Effort their own score ramps, Rest a good/fair/poor band. The live bpm and the
 // three score numbers carry a faint glow in their colour.
@@ -161,8 +161,8 @@ private fun LivePulseDot() {
 /**
  * Home's one summary card: Charge, Effort and Rest as score rings, each with a small change chip against
  * its own trailing 7-day average (one "vs last 7 days" caption names the comparison for all three), then,
- * under a hairline, last night's HRV, resting heart rate and breathing rate as a quiet row of plain
- * numbers with no comparison.
+ * under a hairline, last night's HRV, resting heart rate and breathing rate, then the day's steps, as a
+ * quiet row of plain numbers with no comparison.
  */
 @Composable
 internal fun HomeSummaryCard(
@@ -175,6 +175,7 @@ internal fun HomeSummaryCard(
     restScore: Double?,
     restHistory: Map<String, Double>,
     chargeConfidence: ScoreConfidence?,
+    steps: HomeSteps?,
     onChargeTap: () -> Unit,
     onOpenMetric: (String) -> Unit,
 ) {
@@ -279,6 +280,20 @@ internal fun HomeSummaryCard(
                     value = resp?.let { String.format(Locale.getDefault(), "%.1f", it) },
                     unit = DashboardCard.RESPIRATORY.unit,
                     onClick = open(DashboardCard.RESPIRATORY),
+                    modifier = Modifier.weight(1f),
+                )
+                // Today's steps so far: the strap's count, else imported, else the estimate, which the
+                // label marks "est." so it is never read as a measured count.
+                val stepsLabel = uiString(R.string.today_card_steps)
+                HomeVital(
+                    label = if (steps?.estimated == true) {
+                        "$stepsLabel ${uiString(R.string.today_steps_estimated_short)}"
+                    } else {
+                        stepsLabel
+                    },
+                    value = steps?.let { String.format(Locale.getDefault(), "%,d", it.count) },
+                    unit = null,
+                    onClick = open(DashboardCard.STEPS),
                     modifier = Modifier.weight(1f),
                 )
             }
